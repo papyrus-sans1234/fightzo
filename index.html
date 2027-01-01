@@ -1,0 +1,261 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FIGHTZO</title>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: #101015;
+  color: white;
+  font-family: Arial, sans-serif;
+}
+
+#game {
+  width: 100vw;
+  height: 100vh;
+}
+
+canvas {
+  display: block;
+}
+
+#hud {
+  position: absolute;
+  top: 15px;
+  left: 4%;
+  right: 4%;
+  display: flex;
+  justify-content: space-between;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.health {
+  width: 35vw;
+  height: 18px;
+  background: #333;
+  border: 2px solid white;
+  margin-top: 8px;
+}
+
+.health-fill {
+  width: 100%;
+  height: 100%;
+  transition: width .15s;
+}
+
+#pizoHealth { background: #a044ff; }
+#fanzoHealth { background: #ff8b25; }
+
+.name {
+  font-weight: 900;
+  font-size: 25px;
+  letter-spacing: 3px;
+}
+
+#overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: #101015eF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.panel {
+  width: min(90%, 420px);
+  padding: 28px;
+  border: 1px solid #555;
+  border-radius: 15px;
+  background: #1b1b25;
+}
+
+button, input {
+  font-size: 17px;
+  padding: 13px;
+  border: 0;
+  border-radius: 8px;
+  margin: 5px;
+}
+
+button {
+  background: #862eff;
+  color: white;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: .4;
+}
+
+#status {
+  color: #aaa;
+  margin: 12px 0;
+}
+
+#lobbyCode {
+  font-size: 36px;
+  letter-spacing: 8px;
+  font-weight: bold;
+}
+
+#training {
+  display: none;
+}
+
+#training button {
+  background: #333;
+}
+
+@media(max-width:600px) {
+  .name { font-size: 18px; }
+}
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+  }
+}
+</script>
+</head>
+
+<body>
+
+<div id="hud">
+  <div>
+    <div class="name" style="color:#a044ff">PIZO</div>
+    <div class="health">
+      <div class="health-fill" id="pizoHealth"></div>
+    </div>
+  </div>
+
+  <div style="text-align:right">
+    <div class="name" style="color:#ff8b25">FANZO</div>
+    <div class="health">
+      <div class="health-fill" id="fanzoHealth"></div>
+    </div>
+  </div>
+</div>
+
+<div id="game"></div>
+
+<div id="overlay">
+  <div class="panel">
+    <h1 style="letter-spacing:5px">FIGHTZO</h1>
+    <p>WELCOME TO THE ZO WORLD</p>
+
+    <div id="lobby">
+      <p>YOUR LOBBY CODE</p>
+      <div id="lobbyCode">------</div>
+      <p id="status">Connecting to server...</p>
+      <button id="startButton" disabled>START FIGHT</button>
+    </div>
+
+    <div id="training">
+      <h2>TRAINING MODE</h2>
+      <p>Practice your attacks without cooldowns.</p>
+      <button id="readyButton">START MATCH</button>
+    </div>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+
+<script type="module" src="./controller.js"></script>
+
+<script type="module">
+import * as THREE from "three";
+
+import { createWorld } from "./world.js";
+import { createCombat } from "./logic.js";
+import { createPizo, createFanzo } from "./fighters.js";
+import { createUI } from "./ui.js";
+import { createLobby } from "./lobby.js";
+
+if (!location.search.includes("controller=1")) {
+  const socket = io({
+    query: { role: "desktop" }
+  });
+
+  const sceneData = createWorld(THREE);
+
+  const pizo = createPizo(THREE);
+  const fanzo = createFanzo(THREE);
+
+  pizo.position.x = -2;
+  fanzo.position.x = 2;
+  fanzo.rotation.y = Math.PI;
+
+  sceneData.scene.add(pizo);
+  sceneData.scene.add(fanzo);
+
+  const ui = createUI();
+
+  const combat = createCombat({
+    pizo,
+    fanzo,
+    ui
+  });
+
+  const lobby = createLobby({
+    socket,
+    combat,
+    ui
+  });
+
+  socket.on("game:input", data => {
+    combat.input(data.player, data.button, data.pressed);
+  });
+
+  socket.on("game:release", data => {
+    combat.release(data.player);
+  });
+
+  function animate() {
+    requestAnimationFrame(animate);
+
+    const delta = Math.min(
+      sceneData.clock.getDelta(),
+      0.05
+    );
+
+    combat.update(delta);
+
+    sceneData.renderer.render(
+      sceneData.scene,
+      sceneData.camera
+    );
+  }
+
+  animate();
+
+  window.addEventListener("resize", () => {
+    sceneData.camera.aspect =
+      window.innerWidth / window.innerHeight;
+
+    sceneData.camera.updateProjectionMatrix();
+
+    sceneData.renderer.setSize(
+      window.innerWidth,
+      window.innerHeight
+    );
+  });
+}
+</script>
+
+</body>
+</html>
