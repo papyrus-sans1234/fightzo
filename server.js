@@ -2,111 +2,155 @@
 const express = require("express");
 const http = require("http");
 const { Server } = require("socket.io");
+const path = require("path");
 
 const app = express();
 const server = http.createServer(app);
+const io = new Server(server);
 
-const io = new Server(server, {
-  cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
-  }
-});
+app.use(express.static(__dirname));
 
 const PORT = process.env.PORT || 3000;
 
-let controllers = {
-  1: null,
-  2: null
-};
+const lobbies = new Map();
 
-const gameClients = new Set();
+function makeCode() {
+  let code;
 
-const allowedButtons = [
-  "left",
-  "right",
-  "jump",
-  "punch",
-  "kick",
-  "block",
-  "special"
-];
+  do {
+    code = String(Math.floor(100000 + Math.random() * 900000));
+  } while (lobbies.has(code));
 
-app.get("/", (req, res) => {
-  res.send("FIGHTZO SERVER ONLINE");
-});
+  return code;
+}
 
-io.on("connection", (socket) => {
+io.on("connection", socket => {
   const role = socket.handshake.query.role;
 
-  console.log("Connected:", role, socket.id);
+  if (role === "desktop") {
+    const code = makeCode();
 
-  if (role === "game") {
-    gameClients.add(socket);
+    const lobby = {
+      desktop: socket.id,
+      players: {},
+      started: false
+    };
+
+    lobbies.set(code, lobby);
+
+    socket.join(code);
+
+    socket.emit("lobby:created", { code });
+
+    console.log("Lobby created:", code);
+
+    socket.on("game:start", () => {
+      const current = lobbies.get(code);
+      if (!current) return;
+
+      current.started = true;
+      io.to(code).emit("game:started");
+    });
 
     socket.on("disconnect", () => {
-      gameClients.delete(socket);
-      console.log("Game disconnected");
+      io.to(code).emit("lobby:closed");
+
+      for (const player of Object.values(lobby.players)) {
+        const client = io.sockets.sockets.get(player);
+        if (client) client.disconnect(true);
+      }
+
+      lobbies.delete(code);
+      console.log("Lobby closed:", code);
     });
 
     return;
   }
 
-  if (role !== "controller") {
-    socket.disconnect();
-    return;
-  }
+  if (role === "controller") {
+    socket.on("controller:join", code => {
+      code = String(code || "").trim();
 
-  let player = null;
+      const lobby = lobbies.get(code);
 
-  if (!controllers[1]) {
-    player = 1;
-  } else if (!controllers[2]) {
-    player = 2;
-  }
+      if (!lobby) {
+        socket.emit("controller:error", "Invalid lobby code.");
+        return;
+      }
 
-  if (!player) {
-    socket.emit("controller:error", "Both player slots are occupied");
-    socket.disconnect();
-    return;
-  }
+      if (lobby.started) {
+        socket.emit("controller:error", "Game already started.");
+        return;
+      }
 
-  controllers[player] = socket;
+      let player;
 
-  socket.emit("controller:assigned", { player });
+      if (!lobby.players[1]) player = 1;
+      else if (!lobby.players[2]) player = 2;
+      else {
+        socket.emit("controller:error", "Lobby is full.");
+        return;
+      }
 
-  console.log("Player", player, "connected");
+      lobby.players[player] = socket.id;
 
-  socket.on("input", (data) => {
-    if (!data || !allowedButtons.includes(data.button)) return;
-    if (typeof data.pressed !== "boolean") return;
+      socket.data.code = code;
+      socket.data.player = player;
 
-    for (const game of gameClients) {
-      game.emit("controller:input", {
+      socket.join(code);
+
+      socket.emit("controller:assigned", { player });
+
+      io.to(lobby.desktop).emit("lobby:player", {
+        player,
+        connected: true
+      });
+
+      console.log("Player", player, "joined", code);
+    });
+
+    socket.on("input", data => {
+      const code = socket.data.code;
+      const player = socket.data.player;
+
+      if (!code || !player || !data) return;
+
+      const lobby = lobbies.get(code);
+      if (!lobby || lobby.players[player] !== socket.id) return;
+
+      const allowed = [
+        "left", "right", "jump",
+        "punch", "kick", "block", "special"
+      ];
+
+      if (!allowed.includes(data.button)) return;
+      if (typeof data.pressed !== "boolean") return;
+
+      io.to(lobby.desktop).emit("game:input", {
         player,
         button: data.button,
         pressed: data.pressed
       });
-    }
-  });
+    });
 
-  socket.on("disconnect", () => {
-    // Release every button when a controller disconnects.
-    for (const button of allowedButtons) {
-      for (const game of gameClients) {
-        game.emit("controller:input", {
-          player,
-          button,
-          pressed: false
-        });
-      }
-    }
+    socket.on("disconnect", () => {
+      const { code, player } = socket.data;
+      const lobby = lobbies.get(code);
 
-    controllers[player] = null;
-    console.log("Player", player, "disconnected");
-  });
+      if (!lobby || !player) return;
+
+      delete lobby.players[player];
+
+      io.to(lobby.desktop).emit("lobby:player", {
+        player,
+        connected: false
+      });
+
+      io.to(lobby.desktop).emit("game:release", { player });
+    });
+  }
 });
 
 server.listen(PORT, () => {
-  console.log("FIGHTZO running on port", PORT);
+  console.log("FIGHTZO SERVER ONLINE:", PORT);
 });
